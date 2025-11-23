@@ -1,0 +1,334 @@
+
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>活動報名現況儀表板</title>
+    <!-- 載入 Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 載入 Chart.js for visualization -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@3.7.1/dist/chart.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700;800&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f7f7f9; /* 淺灰色背景 */
+        }
+        .dashboard-card {
+            background-color: white;
+            border-radius: 1.5rem; /* rounded-3xl */
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05); /* shadow-xl */
+            transition: transform 0.3s ease;
+        }
+        .dashboard-card:hover {
+             transform: translateY(-2px);
+        }
+        .stat-box {
+            /* 報名表的主色調漸層 */
+            background: linear-gradient(135deg, #845EC2, #DE6A6D);
+            color: white;
+        }
+        .chart-container {
+            position: relative;
+            height: 350px;
+            width: 100%;
+        }
+    </style>
+</head>
+<body class="p-4 sm:p-8">
+
+    <div class="max-w-7xl mx-auto space-y-8">
+        <header class="text-center">
+            <h1 class="text-4xl font-extrabold text-gray-800">
+                敏捷研討會報名現況儀表板
+            </h1>
+            <p class="text-lg text-gray-500 mt-2">
+                即時數據分析 (資料來源: Google Sheets)
+            </p>
+        </header>
+
+        <!-- 數據總覽區塊 -->
+        <section class="grid grid-cols-1 md:grid-cols-3 gap-6">
+            
+            <!-- 總報名人數 -->
+            <div id="totalRegistrationsCard" class="dashboard-card p-6 stat-box rounded-3xl text-center">
+                <p class="text-2xl font-semibold opacity-80">總報名人數</p>
+                <p id="totalCount" class="text-6xl font-extrabold mt-2 animate-bounce">0</p>
+            </div>
+
+            <!-- 需要茶點人數 -->
+            <div class="dashboard-card p-6 bg-red-500 text-white rounded-3xl text-center">
+                <p class="text-2xl font-semibold opacity-80">需茶點人數</p>
+                <p id="snacksCount" class="text-6xl font-extrabold mt-2">0</p>
+            </div>
+            
+            <!-- 會前提問數 -->
+            <div class="dashboard-card p-6 bg-yellow-500 text-white rounded-3xl text-center">
+                <p class="text-2xl font-semibold opacity-80">會前提問數</p>
+                <p id="questionsCount" class="text-6xl font-extrabold mt-2">0</p>
+            </div>
+
+        </section>
+
+        <!-- 圖表區塊 -->
+        <section class="grid grid-cols-1 lg:grid-cols-2 gap-8">
+            
+            <!-- 職稱分佈圖 -->
+            <div class="dashboard-card p-6">
+                <h2 class="text-xl font-bold text-gray-700 mb-4 border-b pb-2">1. 職稱類別分佈 (Title Distribution)</h2>
+                <div class="chart-container">
+                    <canvas id="titleChart"></canvas>
+                </div>
+                <p class="text-xs text-gray-400 italic mt-4 text-right">圖表顯示各職稱報名人數比例。</p>
+            </div>
+
+            <!-- 茶點需求分佈圖 -->
+            <div class="dashboard-card p-6">
+                <h2 class="text-xl font-bold text-gray-700 mb-4 border-b pb-2">2. 茶點需求統計 (Snack Request)</h2>
+                <div class="chart-container">
+                    <canvas id="snacksChart"></canvas>
+                </div>
+                 <p class="text-xs text-gray-400 italic mt-4 text-right">圖表顯示茶點需求人數。</p>
+            </div>
+            
+        </section>
+        
+        <!-- 資料狀態與提示區塊 -->
+        <footer class="text-center p-4 bg-white rounded-xl shadow">
+            <p id="statusMessage" class="text-sm font-medium text-gray-600">
+                儀表板載入中... 請稍候。
+            </p>
+        </footer>
+    </div>
+
+    <script>
+        // ---------------------------------------------------------------------
+        // ⚠️ 重要：請替換成您部署 Apps Script 後獲得的 Web 應用程式 URL
+        // 請確保 Apps Script 程式碼已加入 doGet 函式並正確部署「新增版本」。
+        // ---------------------------------------------------------------------
+        const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbxLx-5nIQvIwrfJfASs8OehVafFv5fmjCYkMA1lkfMo9FtXTrBDzPoAFlRsQ6zvNk_ovQ/exec';
+        // ---------------------------------------------------------------------
+        
+        const statusMessage = document.getElementById('statusMessage');
+        let registrationData = [];
+        
+        const COLORS = {
+            purple: '#845EC2',
+            red: '#FF6F61',
+            pink: '#DE6A6D',
+            yellow: '#FEC314',
+            teal: '#00C9A7',
+            blue: '#0081CF',
+            gray: '#E0E0E0'
+        };
+
+        // --- 輔助函式：帶有指數退避的重試機制 ---
+        async function fetchWithRetry(url, options = {}, maxRetries = 3) {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    // 嘗試發送請求
+                    const response = await fetch(url, options);
+                    
+                    // 如果請求成功，返回回應
+                    if (response.ok) {
+                        return response;
+                    }
+                    
+                    // 如果是 HTTP 錯誤（例如 404, 500），拋出錯誤
+                    throw new Error(`HTTP Error: ${response.status}`);
+                } catch (error) {
+                    // 如果是 TypeError: Failed to fetch (通常是網路或 CORS 錯誤) 或其他錯誤
+                    if (i < maxRetries - 1) {
+                        const delay = Math.pow(2, i) * 1000; // 1s, 2s, 4s
+                        console.warn(`Fetch failed (Attempt ${i + 1}/${maxRetries}). Retrying in ${delay}ms...`, error);
+                        statusMessage.textContent = `連線錯誤，正在重試... (第 ${i + 1} 次)`;
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                    } else {
+                        // 達到最大重試次數後，拋出最終錯誤
+                        throw error;
+                    }
+                }
+            }
+        }
+
+        // --- 1. 數據獲取 (Fetching Data) ---
+        async function fetchRegistrationData() {
+            statusMessage.textContent = '正在從 Google Sheets 載入資料...';
+            // 輸出 Apps Script URL 到 Console，方便診斷錯誤
+            console.log('Attempting to fetch data from URL:', APPS_SCRIPT_URL); 
+            try {
+                // 使用帶有重試機制的 fetch
+                const response = await fetchWithRetry(`${APPS_SCRIPT_URL}?action=get_data`, {
+                    method: 'GET',
+                    mode: 'cors' // 明確指定 CORS 模式
+                });
+                
+                const result = await response.json();
+                
+                if (result.success) {
+                    registrationData = result.data;
+                    console.log('Successfully fetched data:', registrationData);
+                    statusMessage.textContent = `資料更新成功。總共 ${registrationData.length} 筆紀錄。`;
+                    processAndRenderData(registrationData);
+                } else {
+                    statusMessage.textContent = `錯誤：${result.message}。請檢查 Apps Script 的 doGet/getData 函式。`;
+                }
+
+            } catch (error) {
+                console.error('Fetching data failed:', error);
+                // 由於錯誤通常是 CORS/部署問題，增加明確的提示和當前 URL
+                statusMessage.textContent = `連線錯誤：無法載入資料。請確認 1. Apps Script URL 正確；2. Apps Script 已部署為「任何人」可存取的新版本。當前使用的 URL: ${APPS_SCRIPT_URL} (${error.message})`;
+            }
+        }
+
+        // --- 2. 數據處理與統計 (Data Processing) ---
+        function processAndRenderData(data) {
+            const totalCount = data.length;
+            document.getElementById('totalCount').textContent = totalCount;
+
+            // 初始化統計物件
+            const stats = {
+                titles: {},
+                snacks: { '是 (需要茶水點心)': 0, '否 (不需要茶水點心)': 0 },
+                questions: 0
+            };
+
+            data.forEach(item => {
+                // 職稱統計
+                const title = item['職稱'] || '未填寫';
+                stats.titles[title] = (stats.titles[title] || 0) + 1;
+                
+                // 茶點統計
+                const snacks = item['需要茶點'] || '否 (不需要茶水點心)'; // 預設值與 Apps Script 對應
+                // 判斷方式：只要欄位內容包含「是」，就計為需要
+                if (String(snacks).includes('是')) {
+                    stats.snacks['是 (需要茶水點心)']++;
+                } else {
+                    // 假設所有其他值（空值、否等）都計為不需要
+                    stats.snacks['否 (不需要茶水點心)']++;
+                }
+
+                // 會前提問統計 (只要欄位非空就算一筆)
+                if (item['會前提問'] && String(item['會前提問']).trim() !== '') {
+                    stats.questions++;
+                }
+            });
+
+            document.getElementById('snacksCount').textContent = stats.snacks['是 (需要茶水點心)'];
+            document.getElementById('questionsCount').textContent = stats.questions;
+
+            // 繪製圖表
+            renderTitleChart(stats.titles);
+            renderSnacksChart(stats.snacks);
+        }
+
+        // --- 3. 繪製圖表 (Chart Rendering) ---
+        
+        // 繪製職稱分佈圖 (Title Chart - 甜甜圈圖)
+        function renderTitleChart(titles) {
+            const ctx = document.getElementById('titleChart').getContext('2d');
+            
+            // 銷毀舊圖表以避免重複繪製
+            if (window.titleChartInstance) {
+                window.titleChartInstance.destroy();
+            }
+
+            const labels = Object.keys(titles);
+            const counts = Object.values(titles);
+            
+            const backgroundColors = labels.map((_, index) => {
+                const colors = [COLORS.purple, COLORS.red, COLORS.pink, COLORS.yellow, COLORS.teal, COLORS.blue];
+                return colors[index % colors.length];
+            });
+
+            window.titleChartInstance = new Chart(ctx, {
+                type: 'doughnut',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: '報名職稱',
+                        data: counts,
+                        backgroundColor: backgroundColors,
+                        hoverOffset: 4
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: {
+                            position: 'right',
+                            labels: {
+                                font: {
+                                    family: 'Inter, sans-serif'
+                                }
+                            }
+                        },
+                        title: {
+                            display: false
+                        }
+                    }
+                }
+            });
+        }
+
+        // 繪製茶點需求統計圖 (Snacks Chart - 柱狀圖)
+        function renderSnacksChart(snacks) {
+            const ctx = document.getElementById('snacksChart').getContext('2d');
+            
+            // 銷毀舊圖表以避免重複繪製
+            if (window.snacksChartInstance) {
+                window.snacksChartInstance.destroy();
+            }
+
+            // 確保順序正確
+            const needSnacks = snacks['是 (需要茶水點心)'];
+            const noSnacks = snacks['否 (不需要茶水點心)'];
+            
+            window.snacksChartInstance = new Chart(ctx, {
+                type: 'bar',
+                data: {
+                    labels: ['需要茶點', '不需要茶點'],
+                    datasets: [{
+                        label: '人數',
+                        data: [needSnacks, noSnacks],
+                        backgroundColor: [
+                            COLORS.red, // 需要茶點用紅色
+                            COLORS.purple // 不需要用紫色
+                        ],
+                        borderColor: [
+                            'rgba(255, 99, 132, 1)',
+                            'rgba(132, 94, 194, 1)'
+                        ],
+                        borderWidth: 1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        legend: {
+                            display: false
+                        },
+                        title: {
+                            display: false
+                        }
+                    },
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            ticks: {
+                                precision: 0 // 確保 y 軸只顯示整數
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
+        // 頁面載入時啟動
+        window.onload = fetchRegistrationData;
+
+    </script>
+</body>
+</html>
